@@ -50,8 +50,8 @@ void glArchivItem_Bitmap_Player::draw(Rect dstArea, Rect srcArea, unsigned color
 void glArchivItem_Bitmap_Player::draw(Rect dstArea, Rect srcArea, unsigned color /*= COLOR_WHITE*/,
                                       unsigned player_color /*= COLOR_WHITE*/)
 {
-    if(getTexture() == 0)
-        return;
+    unsigned tex = VIDEODRIVER.isWorkerCollecting() ? getTextureNoCreate() : getTexture();
+    if(tex == 0) { VIDEODRIVER.notifyMissingTexture(); return; }
 
     RTTR_Assert(dstArea.getSize().x > 0 && dstArea.getSize().y > 0);
     RTTR_Assert(srcArea.getSize().x > 0 && srcArea.getSize().y > 0);
@@ -85,35 +85,16 @@ void glArchivItem_Bitmap_Player::draw(Rect dstArea, Rect srcArea, unsigned color
     texCoords[0].y = texCoords[3].y = srcOrig.y;
     texCoords[1].y = texCoords[2].y = srcEndPt.y;
 
-    std::copy(vertices.begin(), vertices.begin() + 4, vertices.begin() + 4);
-    std::copy(texCoords.begin(), texCoords.begin() + 4, texCoords.begin() + 4);
+    std::array<Point<float>, 4> v4 = {vertices[0], vertices[1], vertices[2], vertices[3]};
+    std::array<Point<float>, 4> t4 = {texCoords[0], texCoords[1], texCoords[2], texCoords[3]};
 
-    texCoords[4].x += 0.5f;
-    texCoords[5].x += 0.5f;
-    texCoords[6].x += 0.5f;
-    texCoords[7].x += 0.5f;
+    VIDEODRIVER.drawBatchQuad(tex, v4, t4, color);
 
-    std::array<GL_RGBAColor, 8> colors;
-    colors[0].r = getRed(color);
-    colors[0].g = getGreen(color);
-    colors[0].b = getBlue(color);
-    colors[0].a = getAlpha(color);
-    colors[3] = colors[2] = colors[1] = colors[0];
-
-    colors[4].r = getRed(player_color);
-    colors[4].g = getGreen(player_color);
-    colors[4].b = getBlue(player_color);
-    colors[4].a = getAlpha(player_color);
-    colors[7] = colors[6] = colors[5] = colors[4];
-
-    glEnableClientState(GL_COLOR_ARRAY);
-    glVertexPointer(2, GL_FLOAT, 0, vertices.data());
-    glTexCoordPointer(2, GL_FLOAT, 0, texCoords.data());
-    glColorPointer(4, GL_UNSIGNED_BYTE, 0, colors.data());
-    VIDEODRIVER.bindTexture(getTexture());
-    glDrawArrays(GL_QUADS, 0, 8);
-    glDisableClientState(GL_COLOR_ARRAY);
+    for(int i = 0; i < 4; ++i)
+        t4[i].x += 0.5f;
+    VIDEODRIVER.drawBatchQuad(tex, v4, t4, player_color);
 }
+
 
 void glArchivItem_Bitmap_Player::fillTexture()
 {

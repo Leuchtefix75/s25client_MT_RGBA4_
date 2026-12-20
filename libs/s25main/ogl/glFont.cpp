@@ -248,11 +248,12 @@ void glFont::draw(DrawPoint pos, const std::string& text, FontStyle format, unsi
     for(GlPoint& pt : texList.texCoords)
         pt /= texSize;
 
-    glVertexPointer(2, GL_FLOAT, 0, texList.vertices.data());
-    glTexCoordPointer(2, GL_FLOAT, 0, texList.texCoords.data());
-    VIDEODRIVER.bindTexture(texture);
-    glColor4ub(getRed(color), getGreen(color), getBlue(color), getAlpha(color));
-    glDrawArrays(GL_QUADS, 0, texList.vertices.size());
+    for(size_t i = 0; i + 3 < texList.vertices.size(); i += 4)
+    {
+        std::array<Point<float>, 4> v4 = {texList.vertices[i], texList.vertices[i + 1], texList.vertices[i + 2], texList.vertices[i + 3]};
+        std::array<Point<float>, 4> t4 = {texList.texCoords[i], texList.texCoords[i + 1], texList.texCoords[i + 2], texList.texCoords[i + 3]};
+        VIDEODRIVER.drawBatchQuad(texture, v4, t4, color);
+    }
 }
 
 template<bool T_limitWidth>

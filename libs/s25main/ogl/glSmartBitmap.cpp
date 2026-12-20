@@ -217,7 +217,7 @@ void glSmartBitmap::generateTexture()
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, bufSize.x, bufSize.y, 0, GL_BGRA, GL_UNSIGNED_BYTE, buffer.getPixelPtr());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA4, bufSize.x, bufSize.y, 0, GL_BGRA, GL_UNSIGNED_BYTE, buffer.getPixelPtr());
 
     /* 0--3/4--7
      * |  |    |
@@ -306,32 +306,15 @@ void glSmartBitmap::drawRect(Rect dstArea, Rect srcArea, unsigned color /*= 0xFF
     curTexCoords[1] = PointF(curTexCoords[0].x, curTexCoords[2].y);
     curTexCoords[3] = PointF(curTexCoords[2].x, curTexCoords[0].y);
 
-    int numQuads;
+    std::array<Point<float>, 4> v4 = {vertices[0], vertices[1], vertices[2], vertices[3]};
+    std::array<Point<float>, 4> t4 = {curTexCoords[0], curTexCoords[1], curTexCoords[2], curTexCoords[3]};
+    VIDEODRIVER.drawBatchQuad(texture, v4, t4, color);
+
     if(player_color && hasPlayer)
     {
-        std::copy(vertices.begin(), vertices.begin() + 4, vertices.begin() + 4);
+        std::array<Point<float>, 4> tp4 = {texCoords[4], texCoords[5], texCoords[6], texCoords[7]};
+        tp4[0].y = tp4[3].y = curTexCoords[0].y;
+        VIDEODRIVER.drawBatchQuad(texture, v4, tp4, player_color);
+    }
 
-        colors[4].r = getRed(player_color);
-        colors[4].g = getGreen(player_color);
-        colors[4].b = getBlue(player_color);
-        colors[4].a = getAlpha(player_color);
-        colors[7] = colors[6] = colors[5] = colors[4];
-
-        curTexCoords[4] = texCoords[4];
-        curTexCoords[5] = texCoords[5];
-        curTexCoords[6] = texCoords[6];
-        curTexCoords[7] = texCoords[7];
-        curTexCoords[4].y = curTexCoords[7].y = curTexCoords[0].y;
-
-        numQuads = 8;
-    } else
-        numQuads = 4;
-
-    glEnableClientState(GL_COLOR_ARRAY);
-    glVertexPointer(2, GL_FLOAT, 0, vertices.data());
-    glTexCoordPointer(2, GL_FLOAT, 0, curTexCoords.data());
-    glColorPointer(4, GL_UNSIGNED_BYTE, 0, colors.data());
-    VIDEODRIVER.bindTexture(texture);
-    glDrawArrays(GL_QUADS, 0, numQuads);
-    glDisableClientState(GL_COLOR_ARRAY);
 }

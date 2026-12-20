@@ -15,6 +15,9 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <array>
+#include <cstdint>
+
 
 class IVideoDriver;
 class IRenderer;
@@ -115,6 +118,43 @@ public:
 
     static constexpr VideoMode MinWindowSize{800, 600};
 
+    // --- NEU: Sprite-Batcher ---
+    struct BatchVertex
+    {
+        float x, y;
+        float u, v;
+        uint8_t r, g, b, a;
+    };
+    struct BatchDrawCmd
+    {
+        unsigned texture;
+        unsigned first;
+        unsigned count;
+    };
+    struct BatchCollector
+    {
+        std::vector<BatchVertex> vertices;
+        std::vector<BatchDrawCmd> draws;
+        unsigned current_texture = 0;
+        bool missing_texture = false;
+        void clear()
+        {
+            vertices.clear();
+            draws.clear();
+            current_texture = 0;
+            missing_texture = false;
+        }
+    };
+    void setThreadCollector(BatchCollector* c);
+    bool isWorkerCollecting() const;
+    void notifyMissingTexture();
+    void replayCollector(BatchCollector& c);
+
+    void drawBatchQuad(unsigned texture, const std::array<Point<float>, 4>& verts,
+                       const std::array<Point<float>, 4>& uvs, unsigned color);
+
+    void flushBatch();
+
 private:
     bool initialize();
     bool setHwVSync(bool enabled);
@@ -136,6 +176,12 @@ private:
 
     std::vector<unsigned> texture_list;
     unsigned texture_current;
+
+    // --- NEU: VBO & Batch-Puffer ---
+    unsigned batch_vbo_ = 0;
+    unsigned batch_texture_ = 0;
+    std::vector<BatchVertex> batch_vertices_;
 };
 
 #define VIDEODRIVER VideoDriverWrapper::inst()
+

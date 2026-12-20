@@ -15,7 +15,11 @@
 #include <boost/ptr_container/ptr_vector.hpp>
 #include <array>
 #include <memory>
+#include <condition_variable>
 #include <vector>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 class GameWorldViewer;
 class glArchivItem_Bitmap;
@@ -120,6 +124,35 @@ private:
     };
 
     using PreparedRoads = std::vector<std::vector<PreparedRoad>>;
+
+    struct FrameData
+    {
+        DescriptionVector<std::vector<MapTile>, TerrainDesc> sorted_textures;
+        DescriptionVector<std::vector<BorderTile>, EdgeDesc> sorted_borders;
+        PreparedRoads sorted_roads;
+        unsigned waterPercent = 0;
+        Position firstPt{0, 0};
+        Position lastPt{0, 0};
+        bool valid = false;
+    };
+
+    void prepareFrameData(FrameData& out, const Position& firstPt, const Position& lastPt, const GameWorldViewer& gwv) const;
+    void workerLoop();
+    void invalidateWorker() const;
+
+    mutable FrameData buffers_[2];
+    mutable int front_idx_ = 0;
+    mutable int ready_idx_ = -1;
+    mutable bool worker_stop_ = false;
+    mutable bool worker_has_job_ = false;
+    mutable bool worker_busy_ = false;
+    mutable Position job_firstPt_{0, 0};
+    mutable Position job_lastPt_{0, 0};
+    mutable const GameWorldViewer* job_gwv_ = nullptr;
+    mutable std::mutex mtx_;
+    mutable std::condition_variable cv_work_;
+    mutable std::condition_variable cv_done_;
+    std::thread worker_;
 
     /// Size of the map
     MapExtent size_;

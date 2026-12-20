@@ -106,8 +106,8 @@ void Settings::loadDefaults()
         video.displayMode = DisplayMode::Windowed;
     }
     video.framerate = 0; // Special value for HW vsync
-    video.vbo = true;
-    video.sharedTextures = SHARED_TEXTURES_DEFAULT;
+    video.vbo = false;
+    video.sharedTextures = true;
     video.guiScale = 0; // special value indicating automatic selection
     // }
 

@@ -11,6 +11,10 @@
 #include "gameTypes/MapTypes.h"
 #include <boost/signals2.hpp>
 #include <optional>
+#include "drivers/VideoDriverWrapper.h"
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 class GameWorldBase;
@@ -84,6 +88,7 @@ class GameWorldView
 
 public:
     GameWorldView(const GameWorldViewer& gwv, const Position& pos, const Extent& size);
+    ~GameWorldView();
 
     const GameWorldViewer& getViewer() const { return gwv; }
     const GameWorldBase& getWorld() const;
@@ -178,6 +183,19 @@ private:
 
     /// Draw a radius outline ring
     void drawRadiusOutline();
+
+    void collectWorldObjects(Cheats::ResourceRevealMode resRevealMode);
+    void objWorkerLoop();
+
+    VideoDriverWrapper::BatchCollector obj_collector_;
+    std::thread obj_worker_;
+    std::mutex obj_mtx_;
+    std::condition_variable obj_cv_start_;
+    std::condition_variable obj_cv_done_;
+    bool obj_stop_ = false;
+    bool obj_has_job_ = false;
+    bool obj_done_ = false;
+    Cheats::ResourceRevealMode obj_res_mode_ = Cheats::ResourceRevealMode::Nothing;
 
     void saveIngameSettingsValues() const;
     void updateEffectiveZoomFactor();

@@ -43,6 +43,13 @@
 #include <cmath>
 #include <optional>
 
+struct ObjectBetweenLines
+{
+    noBase& obj;
+    DrawPoint pos;
+    ObjectBetweenLines(noBase& obj, const DrawPoint& pos) : obj(obj), pos(pos) {}
+};
+
 GameWorldView::GameWorldView(const GameWorldViewer& gwv, const Position& pos, const Extent& size)
     : gwv(gwv), origin_(pos), size_(size), selPt(0, 0), show_bq(SETTINGS.ingame.showBQ),
       show_names(SETTINGS.ingame.showNames), show_productivity(SETTINGS.ingame.showProductivity),
@@ -51,6 +58,81 @@ GameWorldView::GameWorldView(const GameWorldViewer& gwv, const Position& pos, co
 {
     updateEffectiveZoomFactor();
     moveBy({0, 0});
+    obj_worker_ = std::thread(&GameWorldView::objWorkerLoop, this);
+}
+
+GameWorldView::~GameWorldView()
+{
+    {
+        std::lock_guard<std::mutex> lock(obj_mtx_);
+        obj_stop_ = true;
+    }
+    obj_cv_start_.notify_one();
+    if(obj_worker_.joinable())
+        obj_worker_.join();
+}
+
+void GameWorldView::objWorkerLoop()
+{
+    while(true)
+    {
+        Cheats::ResourceRevealMode mode;
+        {
+            std::unique_lock<std::mutex> lock(obj_mtx_);
+            obj_cv_start_.wait(lock, [this] { return obj_stop_ || obj_has_job_; });
+            if(obj_stop_)
+                return;
+            obj_has_job_ = false;
+            mode = obj_res_mode_;
+        }
+        obj_collector_.clear();
+        VIDEODRIVER.setThreadCollector(&obj_collector_);
+        collectWorldObjects(mode);
+        VIDEODRIVER.setThreadCollector(nullptr);
+        {
+            std::lock_guard<std::mutex> lock(obj_mtx_);
+            obj_done_ = true;
+        }
+        obj_cv_done_.notify_one();
+    }
+}
+
+void GameWorldView::collectWorldObjects(Cheats::ResourceRevealMode resourceRevealMode)
+{
+    const TerrainRenderer& terrainRenderer = gwv.getTerrainRenderer();
+    std::vector<ObjectBetweenLines> objsBetweenRows;
+    for(const int y : helpers::range(firstPt.y, lastPt.y + 1))
+    {
+        objsBetweenRows.clear();
+        for(const int x : helpers::range(firstPt.x, lastPt.x + 1))
+        {
+            Position curOffset;
+            const MapPoint curPt = terrainRenderer.convertCoords(Position(x, y), &curOffset);
+            const DrawPoint curPos = getWorld().getNodePos(curPt) - offset + curOffset;
+            const Visibility visibility = gwv.getVisibility(curPt);
+
+            drawBoundaryStone(curPt, curPos, visibility);
+
+            if(visibility == Visibility::Visible)
+            {
+                drawObject(curPt, curPos);
+                drawMovingFiguresFromBelow(terrainRenderer, Position(x, y), objsBetweenRows);
+                drawFigures(curPt, curPos, objsBetweenRows);
+
+                if(show_bq)
+                    drawConstructionAid(curPt, curPos);
+                if(resourceRevealMode != Cheats::ResourceRevealMode::Nothing)
+                    drawResource(curPt, curPos, resourceRevealMode);
+            } else if(visibility == Visibility::FogOfWar)
+            {
+                const FOWObject* fowobj = gwv.getYoungestFOWObject(MapPoint(curPt));
+                if(fowobj)
+                    fowobj->draw(curPos);
+            }
+        }
+        for(auto& betweenLine : objsBetweenRows)
+            betweenLine.obj.draw(betweenLine.pos);
+    }
 }
 
 const GameWorldBase& GameWorldView::getWorld() const
@@ -128,13 +210,6 @@ Position GameWorldView::viewPosToMap(Position pos) const
     return pos;
 }
 
-struct ObjectBetweenLines
-{
-    noBase& obj;
-    DrawPoint pos;
-    ObjectBetweenLines(noBase& obj, const DrawPoint& pos) : obj(obj), pos(pos) {}
-};
-
 void GameWorldView::draw(const RoadBuildState& rb, const MapPoint selected, bool drawMouse, unsigned* water)
 {
     setNextZoomFactor();
@@ -166,25 +241,29 @@ void GameWorldView::draw(const RoadBuildState& rb, const MapPoint selected, bool
     glTranslatef(static_cast<GLfloat>(origin_.x) / effectiveZoomFactor_,
                  static_cast<GLfloat>(origin_.y) / effectiveZoomFactor_, 0.0f);
 
-    glTranslatef(static_cast<GLfloat>(-offset.x), static_cast<GLfloat>(-offset.y), 0.0f);
+    const auto& world = getWorld();
+    const auto resourceRevealMode = world.getGameInterface()->GI_GetCheats().getResourceRevealMode();
     const TerrainRenderer& terrainRenderer = gwv.getTerrainRenderer();
+
+    {
+        std::lock_guard<std::mutex> lock(obj_mtx_);
+        obj_done_ = false;
+        obj_res_mode_ = resourceRevealMode;
+        obj_has_job_ = true;
+    }
+    obj_cv_start_.notify_one();
+
+    glTranslatef(static_cast<GLfloat>(-offset.x), static_cast<GLfloat>(-offset.y), 0.0f);
     terrainRenderer.draw(getFirstPt(), getLastPt(), gwv, water);
     glTranslatef(static_cast<GLfloat>(offset.x), static_cast<GLfloat>(offset.y), 0.0f);
 
-    const auto& world = getWorld();
-    const auto resourceRevealMode = world.getGameInterface()->GI_GetCheats().getResourceRevealMode();
-
-    // Save figures that are between rows (due to moving) to draw later
-    std::vector<ObjectBetweenLines> objsBetweenRows;
     for(const int y : helpers::range(firstPt.y, lastPt.y + 1))
     {
-        objsBetweenRows.clear();
         for(const int x : helpers::range(firstPt.x, lastPt.x + 1))
         {
             Position curOffset;
             const MapPoint curPt = terrainRenderer.convertCoords(Position(x, y), &curOffset);
             const DrawPoint curPos = world.getNodePos(curPt) - offset + curOffset;
-
             Position mouseDist = mousePos - curPos;
             mouseDist *= mouseDist;
             if(std::abs(mouseDist.x) + std::abs(mouseDist.y) < shortestDistToMouse)
@@ -193,35 +272,23 @@ void GameWorldView::draw(const RoadBuildState& rb, const MapPoint selected, bool
                 selPtOffset = curOffset;
                 shortestDistToMouse = std::abs(mouseDist.x) + std::abs(mouseDist.y);
             }
-
-            const Visibility visibility = gwv.getVisibility(curPt);
-
-            drawBoundaryStone(curPt, curPos, visibility);
-
-            if(visibility == Visibility::Visible)
-            {
-                drawObject(curPt, curPos);
-                drawMovingFiguresFromBelow(terrainRenderer, Position(x, y), objsBetweenRows);
-                drawFigures(curPt, curPos, objsBetweenRows);
-
-                if(show_bq)
-                    drawConstructionAid(curPt, curPos);
-                if(resourceRevealMode != Cheats::ResourceRevealMode::Nothing)
-                    drawResource(curPt, curPos, resourceRevealMode);
-            } else if(visibility == Visibility::FogOfWar)
-            {
-                const FOWObject* fowobj = gwv.getYoungestFOWObject(MapPoint(curPt));
-                if(fowobj)
-                    fowobj->draw(curPos);
-            }
-
             for(IDrawNodeCallback* callback : drawNodeCallbacks)
                 callback->onDraw(curPt, curPos);
         }
+    }
 
-        // Draw objects that are between rows now
-        for(auto& betweenLine : objsBetweenRows)
-            betweenLine.obj.draw(betweenLine.pos);
+    {
+        std::unique_lock<std::mutex> lock(obj_mtx_);
+        obj_cv_done_.wait(lock, [this] { return obj_done_; });
+    }
+
+    if(!obj_collector_.missing_texture)
+    {
+        VIDEODRIVER.replayCollector(obj_collector_);
+    }
+    else
+    {
+        collectWorldObjects(resourceRevealMode);
     }
 
     if(show_names || show_productivity)
@@ -243,7 +310,7 @@ void GameWorldView::draw(const RoadBuildState& rb, const MapPoint selected, bool
            || gwv.getVisibility(catapultStone->dest_map) == Visibility::Visible)
             catapultStone->draw(offset);
     }
-
+    VIDEODRIVER.flushBatch();
     if(effectiveZoomFactor_ != 1.f) //-V550
     {
         glMatrixMode(GL_PROJECTION);

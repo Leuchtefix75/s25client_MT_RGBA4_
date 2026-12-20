@@ -204,6 +204,8 @@ unsigned VideoDriverWrapper::generateTexture()
 
 void VideoDriverWrapper::bindTexture(unsigned t)
 {
+    if(!batch_vertices_.empty() && t != batch_texture_)
+        flushBatch();
     if(t != texture_current)
     {
         texture_current = t;
@@ -234,6 +236,7 @@ KeyEvent VideoDriverWrapper::getModKeyState() const
 
 void VideoDriverWrapper::swapBuffers()
 {
+    flushBatch();
     if(!videodriver)
     {
         s25util::fatal_error("No video driver selected!");
@@ -244,6 +247,116 @@ void VideoDriverWrapper::swapBuffers()
     FrameCounter::clock::time_point now = FrameCounter::clock::now();
     frameLimiter_->update(now);
     frameCtr_->update(now);
+}
+
+namespace {
+thread_local VideoDriverWrapper::BatchCollector* tl_collector = nullptr;
+} // namespace
+
+void VideoDriverWrapper::setThreadCollector(BatchCollector* c)
+{
+    tl_collector = c;
+}
+
+bool VideoDriverWrapper::isWorkerCollecting() const
+{
+    return tl_collector != nullptr;
+}
+
+void VideoDriverWrapper::notifyMissingTexture()
+{
+    if(tl_collector)
+        tl_collector->missing_texture = true;
+}
+
+void VideoDriverWrapper::replayCollector(BatchCollector& c)
+{
+    if(c.vertices.empty())
+        return;
+    flushBatch();
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(2, GL_FLOAT, sizeof(BatchVertex), &c.vertices[0].x);
+    glTexCoordPointer(2, GL_FLOAT, sizeof(BatchVertex), &c.vertices[0].u);
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(BatchVertex), &c.vertices[0].r);
+    for(const auto& cmd : c.draws)
+    {
+        if(cmd.texture != texture_current)
+        {
+            texture_current = cmd.texture;
+            glBindTexture(GL_TEXTURE_2D, cmd.texture);
+        }
+        glDrawArrays(GL_TRIANGLES, static_cast<GLint>(cmd.first), static_cast<GLsizei>(cmd.count));
+    }
+    glDisableClientState(GL_COLOR_ARRAY);
+    glColor4ub(255, 255, 255, 255);
+}
+
+void VideoDriverWrapper::drawBatchQuad(unsigned texture, const std::array<Point<float>, 4>& verts,
+                                       const std::array<Point<float>, 4>& uvs, unsigned color)
+{
+    if(texture == 0)
+    {
+        if(tl_collector)
+            tl_collector->missing_texture = true;
+        return;
+    }
+    const uint8_t r = static_cast<uint8_t>((color >> 16) & 0xFF);
+    const uint8_t g = static_cast<uint8_t>((color >> 8) & 0xFF);
+    const uint8_t b = static_cast<uint8_t>(color & 0xFF);
+    const uint8_t a = static_cast<uint8_t>((color >> 24) & 0xFF);
+
+    if(tl_collector)
+    {
+        if(tl_collector->draws.empty() || tl_collector->current_texture != texture)
+        {
+            tl_collector->draws.push_back({texture, static_cast<unsigned>(tl_collector->vertices.size()), 0});
+            tl_collector->current_texture = texture;
+        }
+        tl_collector->draws.back().count += 6;
+        tl_collector->vertices.push_back({verts[0].x, verts[0].y, uvs[0].x, uvs[0].y, r, g, b, a});
+        tl_collector->vertices.push_back({verts[1].x, verts[1].y, uvs[1].x, uvs[1].y, r, g, b, a});
+        tl_collector->vertices.push_back({verts[2].x, verts[2].y, uvs[2].x, uvs[2].y, r, g, b, a});
+        tl_collector->vertices.push_back({verts[0].x, verts[0].y, uvs[0].x, uvs[0].y, r, g, b, a});
+        tl_collector->vertices.push_back({verts[2].x, verts[2].y, uvs[2].x, uvs[2].y, r, g, b, a});
+        tl_collector->vertices.push_back({verts[3].x, verts[3].y, uvs[3].x, uvs[3].y, r, g, b, a});
+        return;
+    }
+
+    if(batch_texture_ != texture)
+    {
+        flushBatch();
+        batch_texture_ = texture;
+    }
+    if(batch_vertices_.size() >= 6000)
+        flushBatch();
+
+    batch_vertices_.push_back({verts[0].x, verts[0].y, uvs[0].x, uvs[0].y, r, g, b, a});
+    batch_vertices_.push_back({verts[1].x, verts[1].y, uvs[1].x, uvs[1].y, r, g, b, a});
+    batch_vertices_.push_back({verts[2].x, verts[2].y, uvs[2].x, uvs[2].y, r, g, b, a});
+
+    batch_vertices_.push_back({verts[0].x, verts[0].y, uvs[0].x, uvs[0].y, r, g, b, a});
+    batch_vertices_.push_back({verts[2].x, verts[2].y, uvs[2].x, uvs[2].y, r, g, b, a});
+    batch_vertices_.push_back({verts[3].x, verts[3].y, uvs[3].x, uvs[3].y, r, g, b, a});
+}
+
+void VideoDriverWrapper::flushBatch()
+{
+    if(batch_vertices_.empty())
+        return;
+    if(batch_texture_ != texture_current)
+    {
+        texture_current = batch_texture_;
+        glBindTexture(GL_TEXTURE_2D, batch_texture_);
+    }
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(2, GL_FLOAT, sizeof(BatchVertex), &batch_vertices_[0].x);
+    glTexCoordPointer(2, GL_FLOAT, sizeof(BatchVertex), &batch_vertices_[0].u);
+    glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(BatchVertex), &batch_vertices_[0].r);
+    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(batch_vertices_.size()));
+    glDisableClientState(GL_COLOR_ARRAY);
+    glColor4ub(255, 255, 255, 255);
+    batch_vertices_.clear();
+    batch_texture_ = 0;
 }
 
 void VideoDriverWrapper::clearScreen()
@@ -302,8 +415,8 @@ void VideoDriverWrapper::renewViewport()
     // Smooth - Shading aktivieren
     glShadeModel(GL_SMOOTH);
 
-    glEnable(GL_ALPHA_TEST);
-    glAlphaFunc(GL_GREATER, 0.0f);
+//    glEnable(GL_ALPHA_TEST);
+//    glAlphaFunc(GL_GREATER, 0.0f);
 
     // Alphablending an
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

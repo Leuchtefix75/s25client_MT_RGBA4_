@@ -19,8 +19,8 @@ glArchivItem_Bitmap::glArchivItem_Bitmap(const glArchivItem_Bitmap& item)
  */
 void glArchivItem_Bitmap::draw(Rect dstArea, Rect srcArea, unsigned color /*= COLOR_WHITE*/)
 {
-    if(getTexture() == 0)
-        return;
+    unsigned tex = VIDEODRIVER.isWorkerCollecting() ? getTextureNoCreate() : getTexture();
+    if(tex == 0) { VIDEODRIVER.notifyMissingTexture(); return; }
 
     RTTR_Assert(dstArea.getSize().x > 0 && dstArea.getSize().y > 0);
     RTTR_Assert(srcArea.getSize().x > 0 && srcArea.getSize().y > 0);
@@ -56,11 +56,7 @@ void glArchivItem_Bitmap::draw(Rect dstArea, Rect srcArea, unsigned color /*= CO
     texCoords[0].y = texCoords[3].y = srcOrig.y;
     texCoords[1].y = texCoords[2].y = srcEndPt.y;
 
-    glVertexPointer(2, GL_FLOAT, 0, vertices.data());
-    glTexCoordPointer(2, GL_FLOAT, 0, texCoords.data());
-    VIDEODRIVER.bindTexture(getTexture());
-    glColor4ub(getRed(color), getGreen(color), getBlue(color), getAlpha(color));
-    glDrawArrays(GL_QUADS, 0, 4);
+    VIDEODRIVER.drawBatchQuad(tex, vertices, texCoords, color);
 }
 
 void glArchivItem_Bitmap::drawFull(const Rect& destArea, unsigned color)

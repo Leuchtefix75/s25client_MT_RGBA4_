@@ -59,8 +59,54 @@ glArchivItem_Bitmap* new_clone(const glArchivItem_Bitmap& bmp)
     return dynamic_cast<glArchivItem_Bitmap*>(bmp.clone());
 }
 
-TerrainRenderer::TerrainRenderer() : size_(0, 0) {}
-TerrainRenderer::~TerrainRenderer() = default;
+TerrainRenderer::TerrainRenderer() : size_(0, 0)
+{
+    worker_ = std::thread(&TerrainRenderer::workerLoop, this);
+}
+TerrainRenderer::~TerrainRenderer()
+{
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        worker_stop_ = true;
+    }
+    cv_work_.notify_one();
+    if(worker_.joinable())
+        worker_.join();
+}
+void TerrainRenderer::invalidateWorker() const
+{
+    std::unique_lock<std::mutex> lock(mtx_);
+    cv_done_.wait(lock, [this] { return !worker_busy_; });
+    ready_idx_ = -1;
+}
+void TerrainRenderer::workerLoop()
+{
+    while(true)
+    {
+        Position fPt, lPt;
+        const GameWorldViewer* gwv = nullptr;
+        int writeIdx = 0;
+        {
+            std::unique_lock<std::mutex> lock(mtx_);
+            cv_work_.wait(lock, [this] { return worker_stop_ || worker_has_job_; });
+            if(worker_stop_)
+                return;
+            worker_has_job_ = false;
+            worker_busy_ = true;
+            fPt = job_firstPt_;
+            lPt = job_lastPt_;
+            gwv = job_gwv_;
+            writeIdx = 1 - front_idx_;
+        }
+        prepareFrameData(buffers_[writeIdx], fPt, lPt, *gwv);
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            ready_idx_ = writeIdx;
+            worker_busy_ = false;
+        }
+        cv_done_.notify_one();
+    }
+}
 
 static constexpr unsigned getFlatIndex(DescIdx<LandscapeDesc> ls, LandRoadType road)
 {
@@ -676,16 +722,24 @@ void TerrainRenderer::updateBorderTriangleTerrain(const MapPoint pt, bool update
     }
 }
 
-void TerrainRenderer::draw(const Position& firstPt, const Position& lastPt, const GameWorldViewer& gwv,
-                           unsigned* water) const
+void TerrainRenderer::prepareFrameData(FrameData& out, const Position& firstPt, const Position& lastPt, const GameWorldViewer& gwv) const
 {
-    RTTR_Assert(!gl_vertices.empty());
-    RTTR_Assert(!borders.empty());
+    if(out.sorted_textures.size() != terrainTextures.size())
+        out.sorted_textures.resize(terrainTextures.size());
+    for(auto& v : out.sorted_textures)
+        v.clear();
+    if(out.sorted_borders.size() != edgeTextures.size())
+        out.sorted_borders.resize(edgeTextures.size());
+    for(auto& v : out.sorted_borders)
+        v.clear();
+    if(out.sorted_roads.size() != roadTextures.size())
+        out.sorted_roads.resize(roadTextures.size());
+    for(auto& v : out.sorted_roads)
+        v.clear();
+    auto& sorted_textures = out.sorted_textures;
+    auto& sorted_borders = out.sorted_borders;
+    auto& sorted_roads = out.sorted_roads;
 
-    // Sort textures into lists by type
-    DescriptionVector<std::vector<MapTile>, TerrainDesc> sorted_textures(terrainTextures.size());
-    DescriptionVector<std::vector<BorderTile>, EdgeDesc> sorted_borders(edgeTextures.size());
-    PreparedRoads sorted_roads(roadTextures.size());
 
     Position lastOffset(0, 0);
 
@@ -760,7 +814,7 @@ void TerrainRenderer::draw(const Position& firstPt, const Position& lastPt, cons
         }
     }
 
-    if(water)
+    if(true)
     {
         const WorldDescription& desc = gwv.getWorld().getDescription();
         unsigned waterCount = 0;
@@ -777,10 +831,64 @@ void TerrainRenderer::draw(const Position& firstPt, const Position& lastPt, cons
           lastPt - firstPt + Position(1, 1); // Number of points checked in X and Y, including(!) the last one
         // For each point there are 2 tiles added (USD, RSU) so we have 2 times the tiles as the number of points.
         // Calculate the percentage of water tiles
-        *water = 100 * waterCount / (2 * prodOfComponents(diff));
+        out.waterPercent = 100 * waterCount / (2 * prodOfComponents(diff));
     }
 
-    lastOffset = Position(0, 0);
+    out.firstPt = firstPt;
+    out.lastPt = lastPt;
+    out.valid = true;
+}
+
+void TerrainRenderer::draw(const Position& firstPt, const Position& lastPt, const GameWorldViewer& gwv,
+                           unsigned* water) const
+{
+    RTTR_Assert(!gl_vertices.empty());
+    RTTR_Assert(!borders.empty());
+
+    // Ping-Pong Buffer Swap
+    int useIdx = -1;
+    {
+        std::unique_lock<std::mutex> lock(mtx_);
+        if(ready_idx_ != -1 && buffers_[ready_idx_].valid && buffers_[ready_idx_].firstPt == firstPt && buffers_[ready_idx_].lastPt == lastPt)
+        {
+            front_idx_ = ready_idx_;
+            ready_idx_ = -1;
+            useIdx = front_idx_;
+        }
+        else if(worker_busy_)
+        {
+            cv_done_.wait(lock, [this] { return !worker_busy_; });
+            if(ready_idx_ != -1 && buffers_[ready_idx_].valid && buffers_[ready_idx_].firstPt == firstPt && buffers_[ready_idx_].lastPt == lastPt)
+            {
+                front_idx_ = ready_idx_;
+                ready_idx_ = -1;
+                useIdx = front_idx_;
+            }
+        }
+    }
+    if(useIdx == -1)
+    {
+        prepareFrameData(buffers_[front_idx_], firstPt, lastPt, gwv);
+        useIdx = front_idx_;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if(!worker_busy_)
+        {
+            job_firstPt_ = firstPt;
+            job_lastPt_ = lastPt;
+            job_gwv_ = &gwv;
+            worker_has_job_ = true;
+            cv_work_.notify_one();
+        }
+    }
+    auto& sorted_textures = buffers_[useIdx].sorted_textures;
+    auto& sorted_borders = buffers_[useIdx].sorted_borders;
+    auto& sorted_roads = buffers_[useIdx].sorted_roads;
+    if(water)
+        *water = buffers_[useIdx].waterPercent;
+
+    Position lastOffset(0, 0);
 
     glEnableClientState(GL_COLOR_ARRAY);
 
@@ -812,6 +920,7 @@ void TerrainRenderer::draw(const Position& firstPt, const Position& lastPt, cons
 #endif
 
     // Disable alpha blending
+    VIDEODRIVER.flushBatch();
     glDisable(GL_BLEND);
 
     glPushMatrix();
@@ -986,7 +1095,7 @@ void TerrainRenderer::drawWays(const PreparedRoads& sorted_roads) const
     if(maxSize == 0)
         return;
 
-    auto vertexData = std::unique_ptr<Tex2C3Ver2[]>(new Tex2C3Ver2[maxSize * 4]);
+    auto vertexData = std::unique_ptr<Tex2C3Ver2[]>(new Tex2C3Ver2[maxSize * 6]);
     // These should still be enabled
     RTTR_Assert(glIsEnabled(GL_VERTEX_ARRAY));
     RTTR_Assert(glIsEnabled(GL_TEXTURE_COORD_ARRAY));
@@ -1003,52 +1112,56 @@ void TerrainRenderer::drawWays(const PreparedRoads& sorted_roads) const
         const glArchivItem_Bitmap& texture = *roadTextures[itRoad.index()];
         PointF scaledTexSize = texture.getSize() / PointF(texture.getTexSize());
 
-        for(const auto& it : itRoad.value())
-        {
-            curVertexData->tx = 0.0f;
-            curVertexData->ty = 0.0f;
-            curVertexData->r = curVertexData->g = curVertexData->b = it.color1;
-            Position tmpP = it.pos + begin_end_coords[it.dir][0];
-            curVertexData->x = GLfloat(tmpP.x);
-            curVertexData->y = GLfloat(tmpP.y);
+     for(const auto& it : itRoad.value())
+     {
+         Tex2C3Ver2 v[4];
+         v[0].tx = 0.0f;
+         v[0].ty = 0.0f;
+         v[0].r = v[0].g = v[0].b = it.color1;
+         Position tmpP = it.pos + begin_end_coords[it.dir][0];
+         v[0].x = GLfloat(tmpP.x);
+         v[0].y = GLfloat(tmpP.y);
 
-            curVertexData++;
+         v[1].tx = 0.0f;
+         v[1].ty = scaledTexSize.y;
+         v[1].r = v[1].g = v[1].b = it.color1;
+         tmpP = it.pos + begin_end_coords[it.dir][1];
+         v[1].x = GLfloat(tmpP.x);
+         v[1].y = GLfloat(tmpP.y);
 
-            curVertexData->tx = 0.0f;
-            curVertexData->ty = scaledTexSize.y;
-            curVertexData->r = curVertexData->g = curVertexData->b = it.color1;
-            tmpP = it.pos + begin_end_coords[it.dir][1];
-            curVertexData->x = GLfloat(tmpP.x);
-            curVertexData->y = GLfloat(tmpP.y);
+         v[2].tx = scaledTexSize.x;
+         v[2].ty = scaledTexSize.y;
+         v[2].r = v[2].g = v[2].b = it.color2;
+         tmpP = it.pos2 + begin_end_coords[it.dir][2];
+         v[2].x = GLfloat(tmpP.x);
+         v[2].y = GLfloat(tmpP.y);
 
-            curVertexData++;
+         v[3].tx = scaledTexSize.x;
+         v[3].ty = 0.0f;
+         v[3].r = v[3].g = v[3].b = it.color2;
+         tmpP = it.pos2 + begin_end_coords[it.dir][3];
+         v[3].x = GLfloat(tmpP.x);
+         v[3].y = GLfloat(tmpP.y);
 
-            curVertexData->tx = scaledTexSize.x;
-            curVertexData->ty = scaledTexSize.y;
-            curVertexData->r = curVertexData->g = curVertexData->b = it.color2;
-            tmpP = it.pos2 + begin_end_coords[it.dir][2];
-            curVertexData->x = GLfloat(tmpP.x);
-            curVertexData->y = GLfloat(tmpP.y);
+         curVertexData[0] = v[0];
+         curVertexData[1] = v[1];
+         curVertexData[2] = v[2];
+         curVertexData[3] = v[0];
+         curVertexData[4] = v[2];
+         curVertexData[5] = v[3];
+         curVertexData += 6;
+     }
 
-            curVertexData++;
-            curVertexData->tx = scaledTexSize.x;
-            curVertexData->ty = 0.0f;
-            curVertexData->r = curVertexData->g = curVertexData->b = it.color2;
-            tmpP = it.pos2 + begin_end_coords[it.dir][3];
-            curVertexData->x = GLfloat(tmpP.x);
-            curVertexData->y = GLfloat(tmpP.y);
+     VIDEODRIVER.bindTexture(texture.getTextureNoCreate());
+     glDrawArrays(GL_TRIANGLES, 0, itRoad.value().size() * 6);
 
-            curVertexData++;
-        }
-
-        VIDEODRIVER.bindTexture(texture.getTextureNoCreate());
-        glDrawArrays(GL_QUADS, 0, itRoad.value().size() * 4);
     }
     // Note: No glDisableClientState as we did not enable it
 }
 
 void TerrainRenderer::altitudeChanged(const MapPoint pt, const GameWorldViewer& gwv)
 {
+    invalidateWorker();
     // den selbst sowieso die Punkte darum updaten, da sich bei letzteren die Schattierung geändert haben könnte
     updateVertexPos(pt, gwv);
     updateVertexColor(pt, gwv);
@@ -1093,6 +1206,7 @@ void TerrainRenderer::altitudeChanged(const MapPoint pt, const GameWorldViewer& 
 
 void TerrainRenderer::visibilityChanged(const MapPoint pt, const GameWorldViewer& gwv)
 {
+    invalidateWorker();
     /// Noch kein Terrain gebaut? abbrechen
     if(vertices.empty())
         return;
@@ -1119,6 +1233,7 @@ void TerrainRenderer::visibilityChanged(const MapPoint pt, const GameWorldViewer
 
 void TerrainRenderer::updateAllColors(const GameWorldViewer& gwv)
 {
+    invalidateWorker();
     RTTR_FOREACH_PT(MapPoint, size_)
         updateVertexColor(pt, gwv);
 

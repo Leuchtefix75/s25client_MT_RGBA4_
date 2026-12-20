@@ -93,5 +93,5 @@ void glArchivItem_BitmapBase::generateTexture()
 
 int glArchivItem_BitmapBase::getInternalFormat() const
 {
-    return GL_RGBA;
+    return GL_RGBA4;
 }

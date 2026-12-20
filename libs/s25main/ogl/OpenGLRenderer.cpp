@@ -93,19 +93,28 @@ void OpenGLRenderer::draw3DContent(const Rect& rect, bool elevated, glArchivItem
 
 void OpenGLRenderer::drawRect(const Rect& rect, unsigned color)
 {
+    VIDEODRIVER.flushBatch();
     glDisable(GL_TEXTURE_2D);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
 
     glColor4ub(getRed(color), getGreen(color), getBlue(color), getAlpha(color));
 
-    glBegin(GL_QUADS);
-    glVertex2i(rect.left, rect.top);
-    glVertex2i(rect.left, rect.bottom);
-    glVertex2i(rect.right, rect.bottom);
-    glVertex2i(rect.right, rect.top);
-    glEnd();
+    const GLfloat verts[12] = {
+        GLfloat(rect.left),  GLfloat(rect.top),
+        GLfloat(rect.left),  GLfloat(rect.bottom),
+        GLfloat(rect.right), GLfloat(rect.bottom),
+        GLfloat(rect.left),  GLfloat(rect.top),
+        GLfloat(rect.right), GLfloat(rect.bottom),
+        GLfloat(rect.right), GLfloat(rect.top)
+    };
+    glVertexPointer(2, GL_FLOAT, 0, verts);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
 
+    glColor4ub(255, 255, 255, 255);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
     glEnable(GL_TEXTURE_2D);
 }
+
 
 void OpenGLRenderer::drawLine(DrawPoint pt1, DrawPoint pt2, unsigned width, unsigned color)
 {
