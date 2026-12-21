@@ -15,6 +15,11 @@ So you will still need an original "The Settlers 2 Gold Edition" version to play
 
 See more information on <http://www.rttr.info>
 
+What is different on this build(based on 2026 snapchot):
+"What is visible" got an extra thread
+vertex sorting got an extra thread
+Textures loadet in RGBA4 Colorspace to reduce Memory usage and increase Performance, so it runs on 1GB board(BPi M1)... again :D
+
 ## Current Build Info
 
 Build & Tests:
