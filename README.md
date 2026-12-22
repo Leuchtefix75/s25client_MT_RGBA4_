@@ -17,7 +17,7 @@ See more information on <http://www.rttr.info>
 
 What is different on this build(based on 2026 snapchot):
 "What is visible" got an extra thread
-vertex sorting got an extra thread
+openGL batch transfer instead of single draw call's
 Textures loadet in RGBA4 Colorspace to reduce Memory usage and increase Performance, so it runs on 1GB board(BPi M1)... again :D
 
 ## Current Build Info
